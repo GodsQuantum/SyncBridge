@@ -162,10 +162,11 @@ jobs:
           echo 'CHECK host-root-write'
           docker exec syncbridge-smoke /bin/sh -c 'p=/proc/1/root/tmp/.syncbridge-smoke-$$; printf ok >"$p"; test "$(cat "$p")" = ok; rm -f "$p"'
 
-          echo 'CHECK nsenter-root'
-          docker exec syncbridge-smoke \
-            nsenter --target 1 --mount --uts --ipc --net --pid --root --wd=/ -- \
-            /usr/bin/id -u | grep -qx '0'
+          echo 'CHECK nsenter-root-and-cwd'
+          nsenter_output="$(docker exec syncbridge-smoke \
+            nsenter --target 1 --mount --uts --ipc --net --pid --root --wdns=/ -- \
+            /bin/sh -ec 'pwd -P; /usr/bin/id -u' 2>&1)"
+          [ "$nsenter_output" = "$(printf '/\n0')" ]
 
       - name: Login to GHCR
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0

@@ -43,8 +43,9 @@ type HostCommandRunner interface {
 }
 
 // HostArgv prefixes a host command with the exact production namespace entry.
+// Resolve the working directory inside the target root, not the container root.
 func HostArgv(command ...string) []string {
-	base := []string{"nsenter", "--target", "1", "--mount", "--uts", "--ipc", "--net", "--pid", "--root", "--wd=/", "--"}
+	base := []string{"nsenter", "--target", "1", "--mount", "--uts", "--ipc", "--net", "--pid", "--root", "--wdns=/", "--"}
 	return append(base, command...)
 }
 

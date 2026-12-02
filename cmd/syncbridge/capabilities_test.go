@@ -14,7 +14,7 @@ import (
 
 func TestHostArgvNeverUsesShell(t *testing.T) {
 	got := HostArgv("/usr/bin/printf", "%s", "a; touch /tmp/never")
-	want := []string{"nsenter", "--target", "1", "--mount", "--uts", "--ipc", "--net", "--pid", "--root", "--wd=/", "--", "/usr/bin/printf", "%s", "a; touch /tmp/never"}
+	want := []string{"nsenter", "--target", "1", "--mount", "--uts", "--ipc", "--net", "--pid", "--root", "--wdns=/", "--", "/usr/bin/printf", "%s", "a; touch /tmp/never"}
 	if !slices.Equal(want, got) {
 		t.Fatalf("want %q, got %q", want, got)
 	}
