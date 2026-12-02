@@ -25,11 +25,11 @@ export interface RunSnapshot {
   id: string; jobId: number; revision: number; status: RunStatus; origin: string; dryRun: boolean;
   requestedAt: string; startedAt?: string; finishedAt?: string; effectiveUid?: number; effectiveGid?: number;
   exitCode: number; killEscalated?: boolean; droppedLogLines?: number; logError?: string;
-  controlError?: string; historyError?: string; error?: string;
+  controlError?: string; historyError?: string; historyPersisted?: boolean; stopReason?: string; error?: string;
 }
 export interface RunEvent { id: number; kind: 'state' | 'log'; run: RunSnapshot; log?: string }
 
-export interface RunRecord { ts: string; status: string; dur: number; note: string }
+export interface RunRecord { ts: string; status: string; dur: number; note: string; runId?: string; origin?: string; revision?: number; exitCode?: number; stopReason?: string }
 export interface CapabilityResult { code: string; status: 'available' | 'degraded' | 'unavailable'; messageKey: string; details?: Record<string, string> }
 export interface CapabilityReport { results: CapabilityResult[] }
 export interface BrowseResult { path: string; parent: string; dirs: string[] }

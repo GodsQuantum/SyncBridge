@@ -96,7 +96,7 @@
     <div class="hist">
       {#if !records.length}<div class="hist-row">{tr(lang,'noHistory')}</div>{/if}
       {#each records as record}
-        <div class="hist-row"><span class="hd {record.status === 'succeeded' ? 'ok' : 'error'}">{record.status}</span><span>{new Date(record.ts).toLocaleString()}</span><span class="hdur">{formatDuration(record.dur)}</span>{#if record.note}<span class="hnote">{record.note}</span>{/if}</div>
+        <div class="hist-row"><span class="hd {record.status === 'succeeded' ? 'ok' : 'error'}">{record.status}</span><span>{new Date(record.ts).toLocaleString()}</span><span class="hdur">{formatDuration(record.dur)}</span>{#if record.exitCode !== undefined}<span class="hdur">exit {record.exitCode}</span>{/if}{#if record.stopReason}<span>{record.stopReason}</span>{/if}{#if record.note}<span class="hnote">{record.note}</span>{/if}</div>
       {/each}
     </div>
   {/if}

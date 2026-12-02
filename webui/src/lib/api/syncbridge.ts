@@ -9,7 +9,7 @@ export const api = (remotePrefix = '') => new ApiClient(remotePrefix);
 
 export const jobs = (client: ApiClient) => client.request<Job[]>('/api/v1/jobs');
 export const capabilities = (client: ApiClient) => client.request<CapabilityReport>('/api/v1/capabilities');
-export const history = (client: ApiClient, id: number) => client.request<RunRecord[]>(`/api/v1/jobs/${id}/history`);
+export const history = (client: ApiClient, id: number) => client.request<RunRecord[]>(`/api/v1/jobs/${id}/history`, { cache: 'no-store' });
 export const browse = (client: ApiClient, path: string) => client.request<BrowseResult>(`/api/browse?path=${encodeURIComponent(path)}`);
 
 export const createJob = (client: ApiClient, input: JobInput) => client.request<Job>('/api/v1/jobs', {

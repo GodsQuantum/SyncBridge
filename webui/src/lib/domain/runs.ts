@@ -18,7 +18,12 @@ function decodeLog(value?: string): string {
 }
 
 export function reduceRunEvent(state: RunState, event: RunEvent, maxLines = 500): RunState {
-  const byJob = { ...state.byJob, [event.run.jobId]: event.run };
+  const previous = state.byJob[event.run.jobId];
+  // A delayed history acknowledgement for an older run must not replace a
+  // newer run that is already displayed.
+  const newer = !previous || previous.id === event.run.id ||
+    Date.parse(event.run.requestedAt) >= Date.parse(previous.requestedAt);
+  const byJob = newer ? { ...state.byJob, [event.run.jobId]: event.run } : state.byJob;
   const byId = { ...state.byId, [event.run.id]: event.run };
   const logs = { ...state.logs };
   if (event.kind === 'log' && event.log) {

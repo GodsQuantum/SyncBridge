@@ -42,24 +42,26 @@ type StartRunInput struct {
 }
 
 type RunSnapshot struct {
-	ID              string    `json:"id"`
-	JobID           int       `json:"jobId"`
-	Revision        uint64    `json:"revision"`
-	Status          RunStatus `json:"status"`
-	Origin          RunOrigin `json:"origin"`
-	DryRun          bool      `json:"dryRun"`
-	RequestedAt     time.Time `json:"requestedAt"`
-	StartedAt       time.Time `json:"startedAt,omitempty"`
-	FinishedAt      time.Time `json:"finishedAt,omitempty"`
-	EffectiveUID    int       `json:"effectiveUid,omitempty"`
-	EffectiveGID    int       `json:"effectiveGid,omitempty"`
-	ExitCode        int       `json:"exitCode"`
-	KillEscalated   bool      `json:"killEscalated,omitempty"`
-	DroppedLogLines uint64    `json:"droppedLogLines,omitempty"`
-	LogError        string    `json:"logError,omitempty"`
-	ControlError    string    `json:"controlError,omitempty"`
-	HistoryError    string    `json:"historyError,omitempty"`
-	Error           string    `json:"error,omitempty"`
+	ID               string    `json:"id"`
+	JobID            int       `json:"jobId"`
+	Revision         uint64    `json:"revision"`
+	Status           RunStatus `json:"status"`
+	Origin           RunOrigin `json:"origin"`
+	DryRun           bool      `json:"dryRun"`
+	RequestedAt      time.Time `json:"requestedAt"`
+	StartedAt        time.Time `json:"startedAt,omitempty"`
+	FinishedAt       time.Time `json:"finishedAt,omitempty"`
+	EffectiveUID     int       `json:"effectiveUid,omitempty"`
+	EffectiveGID     int       `json:"effectiveGid,omitempty"`
+	ExitCode         int       `json:"exitCode"`
+	KillEscalated    bool      `json:"killEscalated,omitempty"`
+	DroppedLogLines  uint64    `json:"droppedLogLines,omitempty"`
+	LogError         string    `json:"logError,omitempty"`
+	ControlError     string    `json:"controlError,omitempty"`
+	HistoryError     string    `json:"historyError,omitempty"`
+	HistoryPersisted bool      `json:"historyPersisted,omitempty"`
+	StopReason       string    `json:"stopReason,omitempty"`
+	Error            string    `json:"error,omitempty"`
 }
 
 type RunFilter struct {
@@ -97,6 +99,7 @@ type runState struct {
 	cancelOnce    sync.Once
 	starting      bool
 	stopRequested bool
+	stopGrace     time.Duration
 }
 
 // RunService owns run state. Jobs are copied at reservation time; it never
@@ -273,6 +276,7 @@ func (s *RunService) execute(ctx context.Context, id string) {
 	stopRequested := false
 	if current := s.runs[id]; current != nil && current.snapshot.Status == RunQueued {
 		current.handle = handle
+		current.stopGrace = plan.StopGrace
 		current.starting = false
 		stopRequested = current.stopRequested
 		current.snapshot.Status = RunRunning
@@ -283,7 +287,7 @@ func (s *RunService) execute(ctx context.Context, id string) {
 	}
 	s.mu.Unlock()
 	if stopRequested {
-		_ = handle.Stop(context.Background(), 0)
+		_ = handle.Stop(context.Background(), plan.StopGrace)
 	}
 	result := handle.Wait()
 	<-consumerDone
@@ -327,6 +331,16 @@ func (s *RunService) finishLocked(run *runState, result RunResult) bool {
 	if run.snapshot.Status == "" {
 		run.snapshot.Status = RunFailed
 	}
+	switch run.snapshot.Status {
+	case RunKilled:
+		if run.snapshot.StopReason == "" {
+			run.snapshot.StopReason = "canceled"
+		}
+	case RunTimedOut:
+		run.snapshot.StopReason = "timeout"
+	default:
+		run.snapshot.StopReason = ""
+	}
 	run.snapshot.ExitCode = result.ExitCode
 	run.snapshot.KillEscalated = result.KillEscalated
 	run.snapshot.DroppedLogLines = result.DroppedLogLines
@@ -365,7 +379,8 @@ func appendRunHistory(path string, owner FileOwner, run RunSnapshot, logs []byte
 	if note == "" {
 		note = errNote(strings.Split(string(logs), "\n"))
 	}
-	return appendHistoryAtomicAt(path, owner, run.JobID, RunRecord{TS: run.FinishedAt.Format(time.RFC3339), Status: string(run.Status), Dur: duration, Note: note})
+	return appendHistoryAtomicAt(path, owner, run.JobID, RunRecord{TS: run.FinishedAt.Format(time.RFC3339), Status: string(run.Status), Dur: duration, Note: note,
+		RunID: run.ID, Origin: string(run.Origin), Revision: run.Revision, ExitCode: &run.ExitCode, StopReason: run.StopReason})
 }
 
 func isTerminalRunStatus(status RunStatus) bool {
@@ -377,6 +392,10 @@ func isTerminalRunStatus(status RunStatus) bool {
 }
 
 func (s *RunService) Stop(ctx context.Context, runID string) error {
+	return s.stop(ctx, runID, "operator")
+}
+
+func (s *RunService) stop(ctx context.Context, runID, reason string) error {
 	if ctx == nil {
 		return errors.New("stop context is nil")
 	}
@@ -388,6 +407,11 @@ func (s *RunService) Stop(ctx context.Context, runID string) error {
 	}
 	handle := run.handle
 	status := run.snapshot.Status
+	grace := run.stopGrace
+	if (status == RunQueued || status == RunRunning) && run.snapshot.StopReason == "" {
+		run.snapshot.StopReason = reason
+		fmt.Printf("[run] stop requested job=%d run=%s reason=%s\n", run.snapshot.JobID, runID, reason)
+	}
 	if status == RunQueued {
 		if run.starting {
 			run.stopRequested = true
@@ -413,7 +437,7 @@ func (s *RunService) Stop(ctx context.Context, runID string) error {
 	if status != RunRunning || handle == nil {
 		return ErrRunNotActive
 	}
-	return handle.Stop(ctx, 0)
+	return handle.Stop(ctx, grace)
 }
 
 func (s *RunService) persistHistory(sequence uint64, snapshot RunSnapshot, logs []byte) {
@@ -427,14 +451,18 @@ func (s *RunService) persistHistory(sequence uint64, snapshot RunSnapshot, logs 
 		s.historyMu.Unlock()
 	}()
 	err := s.historyAppend(sequence, snapshot, logs)
-	if err != nil {
-		s.mu.Lock()
-		if current := s.runs[snapshot.ID]; current != nil && current.snapshot.ID == snapshot.ID {
+	// Publish persistence completion, not just process completion. A client
+	// receiving the terminal process event may otherwise read history too soon.
+	s.mu.Lock()
+	if current := s.runs[snapshot.ID]; current != nil && current.snapshot.ID == snapshot.ID {
+		if err != nil {
 			current.snapshot.HistoryError = err.Error()
-			s.publishLocked(current.snapshot)
+		} else {
+			current.snapshot.HistoryPersisted = true
 		}
-		s.mu.Unlock()
+		s.publishLocked(current.snapshot)
 	}
+	s.mu.Unlock()
 }
 
 func (s *RunService) nextHistoryLocked() uint64 { s.historySequence++; return s.historySequence }

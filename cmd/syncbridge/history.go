@@ -15,10 +15,15 @@ import (
 const histKeep = 20 // runs conservés par job
 
 type RunRecord struct {
-	TS     string `json:"ts"`
-	Status string `json:"status"` // ok | error | arrêté
-	Dur    int    `json:"dur"`    // secondes
-	Note   string `json:"note"`   // 1re ligne d'erreur éventuelle (tronquée)
+	TS         string `json:"ts"`
+	Status     string `json:"status"` // ok | error | arrêté
+	Dur        int    `json:"dur"`    // secondes
+	Note       string `json:"note"`   // 1re ligne d'erreur éventuelle (tronquée)
+	RunID      string `json:"runId,omitempty"`
+	Origin     string `json:"origin,omitempty"`
+	Revision   uint64 `json:"revision,omitempty"`
+	ExitCode   *int   `json:"exitCode,omitempty"`
+	StopReason string `json:"stopReason,omitempty"`
 }
 
 var histMu sync.Mutex

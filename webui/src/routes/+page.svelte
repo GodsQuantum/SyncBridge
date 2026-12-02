@@ -27,6 +27,7 @@
   let openHistory: Record<number,boolean> = {}, histories: Record<number,RunRecord[]> = {};
   let toastMessage='', toastType=''; let toastTimer: ReturnType<typeof setTimeout>;
   let events: EventSource | null = null;
+  const historyRequests: Record<number, number> = {};
 
   $: rsync = caps.results.find(x=>x.code==='rsync')?.status === 'available';
   $: rclone = caps.results.find(x=>x.code==='rclone')?.status === 'available';
@@ -44,8 +45,29 @@
   $: counts={all:jobList.length,sync:jobList.filter(j=>j.action.type==='sync').length,commands:jobList.filter(j=>j.action.type!=='sync').length,cron:jobList.filter(j=>j.trigger==='cron').length,watch:jobList.filter(j=>j.trigger==='watch').length,disabled:jobList.filter(j=>!j.enabled).length};
 
   function toast(message:string,type='ok'){toastMessage=message;toastType=type;clearTimeout(toastTimer);toastTimer=setTimeout(()=>toastMessage='',2800)}
-  async function loadCore(){events?.close();events=null;loading=true;error='';client=new ApiClient(remotePrefix);try{const [j,c]=await Promise.all([getJobs(client),capabilities(client)]);jobList=j;caps=c;runState=initialRunState();const latest=await Promise.all(j.map(job=>client.request<RunSnapshot[]>(`/api/v1/jobs/${job.id}/runs?limit=1`).catch(()=>[])));for(const list of latest){if(list[0]){runState.byJob[list[0].jobId]=list[0];runState.byId[list[0].id]=list[0]}}connectEvents();}catch(e){error=e instanceof Error?e.message:String(e)}finally{loading=false}}
-  function connectEvents(){events?.close();events=new EventSource(client.path('/api/v1/events'));const consume=(event:MessageEvent)=>{try{runState=reduceRunEvent(runState,JSON.parse(event.data) as RunEvent)}catch{}};events.addEventListener('state',consume as EventListener);events.addEventListener('log',consume as EventListener);events.onerror=()=>{};}
+  async function loadCore(){events?.close();events=null;loading=true;error='';histories={};client=new ApiClient(remotePrefix);try{const [j,c]=await Promise.all([getJobs(client),capabilities(client)]);jobList=j;caps=c;runState=initialRunState();const latest=await Promise.all(j.map(job=>client.request<RunSnapshot[]>(`/api/v1/jobs/${job.id}/runs?limit=1`).catch(()=>[])));for(const list of latest){if(list[0]){runState.byJob[list[0].jobId]=list[0];runState.byId[list[0].id]=list[0]}}connectEvents();}catch(e){error=e instanceof Error?e.message:String(e)}finally{loading=false}}
+  function connectEvents(){
+    events?.close();
+    const source = new EventSource(client.path('/api/v1/events'));
+    events = source;
+    const consume = (event: MessageEvent) => {
+      if (events !== source) return;
+      try {
+        const update = JSON.parse(event.data) as RunEvent;
+        const previous = runState.byId[update.run.id];
+        runState = reduceRunEvent(runState, update);
+        if (update.kind === 'state' && update.run.historyPersisted && !previous?.historyPersisted && openHistory[update.run.jobId]) {
+          void refreshHistory(update.run.jobId);
+        }
+      } catch {}
+    };
+    source.addEventListener('state', consume as EventListener);
+    source.addEventListener('log', consume as EventListener);
+    source.onopen = () => {
+      if (events !== source) return;
+      for (const job of jobList) if (openHistory[job.id]) void refreshHistory(job.id);
+    };
+  }
   async function loadRemotes(){const local=new ApiClient();try{remoteList=await getRemotes(local)}catch{remoteList=[]}if(remotePrefix&&!remoteList.some(remote=>`/api/remote/${remote.id}`===remotePrefix)){remotePrefix='';document.body.classList.remove('piloting');await loadCore();toast(tr(lang,'remoteRemoved'))}remoteStatus={};await Promise.all(remoteList.map(async remote=>{try{await capabilities(new ApiClient(`/api/remote/${remote.id}`));remoteStatus={...remoteStatus,[remote.id]:'on'}}catch{remoteStatus={...remoteStatus,[remote.id]:'off'}}}))}
   async function changeInstance(prefix:string){remotePrefix=prefix;document.body.classList.toggle('piloting',!!prefix);await loadCore();toast(prefix?tr(lang,'pilotingRemote'):tr(lang,'localInstance'))}
   async function doRun(job:Job,dry:boolean){try{const {run}=await startRun(client,job,dry);runState={...runState,byJob:{...runState.byJob,[job.id]:run},byId:{...runState.byId,[run.id]:run}};toast(dry?tr(lang,'dryStarted'):tr(lang,'runStarted'))}catch(e){toast(e instanceof Error?e.message:String(e),'err')}}
@@ -56,7 +78,22 @@
   async function clone(job:Job){try{await createJob(client,cloneJobInput(job));await loadCore();toast(tr(lang,'disabledCopy'))}catch(e){toast(e instanceof Error?e.message:String(e),'err')}}
   async function toggle(job:Job){try{const form=jobToForm(job);form.enabled=!job.enabled;await updateJob(client,job,formToJobInput(form));await loadCore();toast(form.enabled?tr(lang,'jobEnabled'):tr(lang,'jobDisabled'))}catch(e){toast(e instanceof Error?e.message:String(e),'err')}}
   async function remove(job:Job){if(!confirm(`${tr(lang,'deleteConfirm')} “${job.name}”`))return;try{await deleteJob(client,job);await loadCore();toast(tr(lang,'jobDeleted'))}catch(e){toast(e instanceof Error?e.message:String(e),'err')}}
-  async function toggleHistory(job:Job){const open=!openHistory[job.id];openHistory={...openHistory,[job.id]:open};if(open&&!histories[job.id])try{histories={...histories,[job.id]:await history(client,job.id)}}catch(e){toast(e instanceof Error?e.message:String(e),'err')}}
+  async function refreshHistory(id: number) {
+    const currentClient = client;
+    const request = (historyRequests[id] ?? 0) + 1;
+    historyRequests[id] = request;
+    try {
+      const records = await history(currentClient, id);
+      if (client === currentClient && historyRequests[id] === request) histories = { ...histories, [id]: records };
+    } catch (e) {
+      if (client === currentClient && historyRequests[id] === request) toast(e instanceof Error ? e.message : String(e), 'err');
+    }
+  }
+  async function toggleHistory(job: Job) {
+    const open = !openHistory[job.id];
+    openHistory = { ...openHistory, [job.id]: open };
+    if (open) await refreshHistory(job.id);
+  }
   async function openSettings(){try{settings=await getSettings(new ApiClient())}catch{}settingsOpen=true}
   async function logout(){try{await fetch('/api/auth/logout',{method:'POST'})}finally{location.replace('/')}}
   function toggleLang(){lang=lang==='en'?'fr':'en';localStorage.setItem('sb_lang',lang);document.documentElement.lang=lang}

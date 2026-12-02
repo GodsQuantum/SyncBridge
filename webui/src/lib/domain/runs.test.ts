@@ -20,6 +20,15 @@ describe('run event reduction', () => {
     expect(state.lastEventId).toBe(2);
   });
 
+  it('keeps the newer run when an older history write completes', () => {
+    const next = { ...running, id: 2, run: { ...running.run, id: 'run-b', requestedAt: '2026-09-14T00:01:00Z' } };
+    let state = reduceRunEvent(initialRunState(), running);
+    state = reduceRunEvent(state, next);
+    state = reduceRunEvent(state, { ...running, id: 3, run: { ...running.run, status: 'succeeded', exitCode: 0, historyPersisted: true } });
+    expect(state.byJob[3]?.id).toBe('run-b');
+    expect(state.byId['run-a']?.historyPersisted).toBe(true);
+  });
+
   it('extracts reliable rsync progress and ignores ir-chk scan percentages', () => {
     expect(rsyncProgress('1.00G 42% 20.00MB/s 0:00:30 (xfr#2, to-chk=58/100)')).toMatchObject({ percent: 42, speed: '20.00MB/s', eta: '0:00:30' });
     expect(rsyncProgress('20.00M 10% 5.00MB/s 0:00:01 (xfr#1, ir-chk=950/1000)')).toMatchObject({ scanning: true, percent: null, eta: null });

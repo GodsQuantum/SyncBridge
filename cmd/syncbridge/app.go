@@ -82,7 +82,7 @@ func (a *App) Close(ctx context.Context) error {
 	var errs []error
 	for _, run := range a.Runs.List(RunFilter{}) {
 		if !isTerminalRunStatus(run.Status) {
-			if err := a.Runs.Stop(ctx, run.ID); err != nil && !errors.Is(err, ErrRunNotActive) {
+			if err := a.Runs.stop(ctx, run.ID, "shutdown"); err != nil && !errors.Is(err, ErrRunNotActive) {
 				errs = append(errs, err)
 			}
 		}

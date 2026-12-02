@@ -187,6 +187,84 @@ func TestRunServiceStopDuringExecutorStartWaitsForAttachedHandle(t *testing.T) {
 	}
 }
 
+func TestRunServiceHistoryAcknowledgementFollowsDurableWrite(t *testing.T) {
+	svc, executor := newBlockedRunService(t, "skip")
+	svc.historyPath = filepath.Join(t.TempDir(), "history.json")
+	svc.historyOwner = FileOwner{UID: os.Getuid(), GID: os.Getgid()}
+	entered, release := make(chan struct{}), make(chan struct{})
+	appendHistory := svc.historyAppend
+	svc.historyAppend = func(seq uint64, run RunSnapshot, logs []byte) error {
+		close(entered)
+		<-release
+		return appendHistory(seq, run, logs)
+	}
+	run, err := svc.Start(context.Background(), StartRunInput{JobID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForStarts(t, executor, 1)
+	executor.finish(RunResult{Status: RunSucceeded, ExitCode: 0})
+	<-entered
+	got, _ := svc.Get(run.ID)
+	if got.Status != RunSucceeded || got.HistoryPersisted {
+		t.Fatalf("premature history acknowledgement: %#v", got)
+	}
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for {
+		got, _ = svc.Get(run.ID)
+		if got.HistoryPersisted {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("history not acknowledged: %#v", got)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	records, err := loadHistoryAt(svc.historyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records["1"]) == 0 {
+		t.Fatal("missing durable history")
+	}
+	rec := records["1"][0]
+	if rec.RunID != run.ID || rec.ExitCode == nil || *rec.ExitCode != 0 || rec.Origin != "manual" {
+		t.Fatalf("history missing run identity or exit code: %#v", rec)
+	}
+}
+
+func TestRunServiceConfiguredStopGraceAndReason(t *testing.T) {
+	repo := newTestRepository(t)
+	_, err := repo.Create(Job{Name: "run", Action: Action{Type: ActionCommand, Command: "true"}, Execution: ExecutionPolicy{StopGraceSeconds: 30}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := newStartingExecutor()
+	svc := NewRunService(repo, testCompiler{}, testInstaller{}, executor, testLimits())
+	run, err := svc.Start(context.Background(), StartRunInput{JobID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-executor.entered
+	close(executor.release)
+	waitForRunStatus(t, svc, run.ID, RunRunning)
+	if err := svc.Stop(context.Background(), run.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitForRunStatus(t, svc, run.ID, RunKilled)
+	executor.mu.Lock()
+	grace := executor.grace
+	executor.mu.Unlock()
+	if grace != 30*time.Second {
+		t.Fatalf("stop grace = %v", grace)
+	}
+	got, _ := svc.Get(run.ID)
+	if got.StopReason != "operator" {
+		t.Fatalf("stop reason = %q", got.StopReason)
+	}
+}
+
 func TestRunServiceAcceptedRunOutlivesRequestContext(t *testing.T) {
 	svc, executor := newBlockedRunService(t, "skip")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -455,7 +533,8 @@ func (testCompiler) Compile(_ context.Context, job Job, request RunRequest) (Exe
 	if request.DryRun && job.Action.Type != ActionSync {
 		return ExecutionPlan{}, errors.New("dry run is supported only for sync actions")
 	}
-	return ExecutionPlan{RunID: request.RunID, JobID: job.ID, Revision: job.Revision, WrapperPath: "/tmp/run.sh"}, nil
+	_, grace, _, err := compileExecutionBounds(job.Execution)
+	return ExecutionPlan{RunID: request.RunID, JobID: job.ID, Revision: job.Revision, WrapperPath: "/tmp/run.sh", StopGrace: grace}, err
 }
 
 type blockingCompiler struct {
@@ -542,6 +621,7 @@ type startingExecutor struct {
 	release chan struct{}
 	mu      sync.Mutex
 	stops   int
+	grace   time.Duration
 }
 
 func newStartingExecutor() *startingExecutor {
@@ -562,9 +642,10 @@ type startingHandle struct {
 
 func (h *startingHandle) PID() int        { return 1 }
 func (h *startingHandle) Wait() RunResult { return <-h.done }
-func (h *startingHandle) Stop(context.Context, time.Duration) error {
+func (h *startingHandle) Stop(_ context.Context, grace time.Duration) error {
 	h.executor.mu.Lock()
 	h.executor.stops++
+	h.executor.grace = grace
 	h.executor.mu.Unlock()
 	close(h.sink.channel())
 	h.done <- RunResult{Status: RunKilled, ExitCode: -1}

@@ -145,6 +145,7 @@ func (a *App) handleV1JobHistory(w http.ResponseWriter, r *http.Request, id int)
 	if records == nil {
 		records = []RunRecord{}
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSONStatus(w, http.StatusOK, records)
 }
 
